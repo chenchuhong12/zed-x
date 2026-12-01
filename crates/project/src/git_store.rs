@@ -10071,6 +10071,63 @@ impl Repository {
         )
     }
 
+    pub fn merge_branch(
+        &mut self,
+        source_ref: SharedString,
+        expected_head: SharedString,
+    ) -> oneshot::Receiver<Result<git::repository::MergeOutcome>> {
+        self.send_job(
+            "merge_branch",
+            Some(format!("git merge {source_ref}").into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(state) => {
+                        state.backend.merge_branch(source_ref, expected_head).await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Merging is only available in local worktrees")
+                    }
+                }
+            },
+        )
+    }
+
+    pub fn merge_review(
+        &mut self,
+    ) -> oneshot::Receiver<Result<Option<git::repository::MergeReview>>> {
+        self.send_job("merge_review", None, |repo, _| async move {
+            match repo {
+                RepositoryState::Local(state) => state.backend.merge_review().await,
+                RepositoryState::Remote(_) => Ok(None),
+            }
+        })
+    }
+
+    pub fn commit_merge(
+        &mut self,
+        review: git::repository::MergeReview,
+        message: SharedString,
+        askpass: AskPassDelegate,
+    ) -> oneshot::Receiver<Result<()>> {
+        self.send_job(
+            "commit_merge",
+            Some("git commit (merge)".into()),
+            |repo, _| async move {
+                match repo {
+                    RepositoryState::Local(state) => {
+                        state
+                            .backend
+                            .commit_merge(review, message, askpass, state.environment)
+                            .await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Merging is only available in local worktrees")
+                    }
+                }
+            },
+        )
+    }
+
     pub fn change_branch(&mut self, branch_name: String) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
         self.send_job(

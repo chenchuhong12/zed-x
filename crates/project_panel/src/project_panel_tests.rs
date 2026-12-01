@@ -242,6 +242,199 @@ async fn test_opening_file_with_project_panel_previews_disabled(cx: &mut gpui::T
 }
 
 #[gpui::test]
+async fn test_resolve_conflicts_opens_file_in_selected_repository(cx: &mut TestAppContext) {
+    use git::status::{UnmergedStatus, UnmergedStatusCode};
+
+    init_test_with_git_ui(cx);
+    let fs = FakeFs::new(cx.executor());
+    let first = Path::new(path!("/first"));
+    let second = Path::new(path!("/second"));
+    for root in [first, second] {
+        fs.insert_tree(root, json!({".git": {}, "shared.txt": "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\n"})).await;
+        fs.set_status_for_repo(
+            &root.join(".git"),
+            &[(
+                "shared.txt",
+                UnmergedStatus {
+                    first_head: UnmergedStatusCode::Updated,
+                    second_head: UnmergedStatusCode::Updated,
+                }
+                .into(),
+            )],
+        );
+    }
+    let project = Project::test(fs, [first, second], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    cx.run_until_parked();
+    let workspace = multi_workspace.read_with(&*cx, |multi_workspace, _| {
+        multi_workspace.workspace().clone()
+    });
+    let (first_repo, second_repo, expected_path) = project.read_with(&*cx, |project, cx| {
+        let target = |root: &Path| {
+            let path = project
+                .find_project_path(root.join("shared.txt"), cx)
+                .unwrap();
+            let (repository, _) = project
+                .git_store()
+                .read(cx)
+                .repository_and_path_for_project_path(&path, cx)
+                .unwrap();
+            (repository, path)
+        };
+        let (first_repo, _) = target(first);
+        let (second_repo, expected_path) = target(second);
+        (first_repo, second_repo, expected_path)
+    });
+    first_repo.update(cx, |repo, cx| repo.set_as_active_repository(cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        let panel = ProjectPanel::new(workspace, window, cx);
+        workspace.add_panel(panel.clone(), window, cx);
+        panel.focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.dispatch_action(
+            Box::new(git_ui_core::MergeBranch {
+                repository: second_repo.clone(),
+            }),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    workspace.read_with(&*cx, |workspace, cx| {
+        assert_eq!(
+            workspace.project().read(cx).active_repository(cx),
+            Some(second_repo)
+        );
+        assert_eq!(
+            workspace
+                .active_item(cx)
+                .and_then(|item| item.project_path(cx)),
+            Some(expected_path)
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_pull_and_push_use_selected_repository(cx: &mut TestAppContext) {
+    use git_ui::git_panel::GitPanel;
+
+    init_test_with_git_ui(cx);
+    cx.update(language_model::init);
+    cx.executor().allow_parking();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let remote = root.join("remote.git");
+    let first = root.join("first");
+    let second = root.join("second");
+    let git = |working_directory: &Path, arguments: &[&str]| {
+        let output = util::command::new_std_command("git")
+            .current_dir(working_directory)
+            .args(arguments)
+            .output()
+            .expect("run Git for test repository");
+        assert!(
+            output.status.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(root, &["init", "--bare", "-b", "main", "remote.git"]);
+    git(root, &["clone", "remote.git", "second"]);
+    let commit = |repository: &Path, message: &str| {
+        git(
+            repository,
+            &[
+                "-c",
+                "user.name=Git Menu Test",
+                "-c",
+                "user.email=test@zed.dev",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "core.hooksPath=../no-hooks",
+                "commit",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        );
+    };
+    commit(&second, "Base");
+    git(&second, &["push", "-u", "origin", "main"]);
+    git(root, &["clone", "remote.git", "first"]);
+    commit(&second, "Local change");
+    let local_head = git(&second, &["rev-parse", "HEAD"]);
+
+    let fs = fs::RealFs::new(None, cx.executor());
+    let project = Project::test(fs, [first.as_path(), second.as_path()], cx).await;
+    let (first_repo, second_repo) = project.read_with(cx, |project, cx| {
+        let store = project.git_store().read(cx);
+        let find_repository = |name: &str| {
+            store
+                .repositories()
+                .values()
+                .find(|repo| repo.read(cx).work_directory_abs_path.ends_with(name))
+                .cloned()
+                .expect("find test repository")
+        };
+        (find_repository("first"), find_repository("second"))
+    });
+    cx.condition(&second_repo, |repo, _| repo.branch.is_some())
+        .await;
+    first_repo.update(cx, |repo, cx| repo.set_as_active_repository(cx));
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .unwrap();
+    let panel = {
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        workspace.update_in(&mut visual, |workspace, window, cx| {
+            let panel = GitPanel::new_test(workspace, window, cx);
+            workspace.add_panel(panel.clone(), window, cx);
+            assert_eq!(panel.read(cx).active_repository(), Some(&first_repo));
+            panel
+        })
+    };
+
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.update(|window, cx| {
+        window.dispatch_action(
+            Box::new(git_ui_core::PushRepository {
+                repository: second_repo.clone(),
+            }),
+            cx,
+        );
+    });
+    cx.condition(&panel, |panel, _| !panel.has_pending_remote_operation())
+        .await;
+    assert_eq!(git(&remote, &["rev-parse", "HEAD"]), local_head);
+
+    git(&first, &["pull", "--ff-only"]);
+    commit(&first, "Remote change");
+    git(&first, &["push"]);
+    let remote_head = git(&first, &["rev-parse", "HEAD"]);
+
+    visual.update(|window, cx| {
+        window.dispatch_action(
+            Box::new(git_ui_core::PullRepository {
+                repository: second_repo.clone(),
+            }),
+            cx,
+        );
+    });
+    cx.condition(&panel, |panel, _| !panel.has_pending_remote_operation())
+        .await;
+    assert_eq!(git(&second, &["rev-parse", "HEAD"]), remote_head);
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.active_repository().cloned()),
+        Some(first_repo)
+    );
+}
+
+#[gpui::test]
 async fn test_file_history_action_uses_focused_project_panel_selection(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -12445,6 +12638,54 @@ async fn test_context_menu_opens_at_mouse_position(cx: &mut gpui::TestAppContext
             "mouse-deployed menus should not force an anchor"
         );
     });
+}
+
+#[test]
+fn test_context_menu_removal_prompt_localization() {
+    let english = ProjectPanel::build_removal_prompt(
+        RemovalKind::Delete,
+        &["main.rs"],
+        1,
+        InterfaceLanguage::English,
+    );
+    assert_eq!(
+        english.message,
+        "Are you sure you want to permanently delete `main.rs`?\n\nIt has unsaved changes, which will be lost."
+    );
+    assert_eq!(english.detail, Some("This cannot be undone."));
+    assert_eq!(english.confirmation_label, "Delete");
+    assert_eq!(english.cancel_label, "Cancel");
+
+    let chinese = ProjectPanel::build_removal_prompt(
+        RemovalKind::Delete,
+        &["main.rs"],
+        1,
+        InterfaceLanguage::SimplifiedChinese,
+    );
+    assert_eq!(
+        chinese.message,
+        "要永久删除 `main.rs` 吗？\n\n未保存的改动将丢失。"
+    );
+    assert_eq!(chinese.detail, Some("此操作无法撤销。"));
+    assert_eq!(chinese.confirmation_label, "删除");
+    assert_eq!(chinese.cancel_label, "取消");
+
+    let names: Vec<_> = (1..=11).map(|index| format!("file_{index}.txt")).collect();
+    let chinese = ProjectPanel::build_removal_prompt(
+        RemovalKind::Trash,
+        &names,
+        2,
+        InterfaceLanguage::SimplifiedChinese,
+    );
+    assert!(chinese.message.starts_with("要将以下 11 项移至回收站吗？"));
+    assert!(chinese.message.contains("`file_10.txt`\n…还有 1 项未显示"));
+    assert!(!chinese.message.contains("file_11.txt"));
+    assert!(
+        chinese
+            .message
+            .ends_with("其中 2 项有未保存的改动，这些改动将丢失。")
+    );
+    assert_eq!(chinese.confirmation_label, "移至回收站");
 }
 
 #[gpui::test]

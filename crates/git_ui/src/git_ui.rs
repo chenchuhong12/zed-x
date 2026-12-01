@@ -49,6 +49,7 @@ mod git_panel_settings;
 pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
+mod merge_branch;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
@@ -163,6 +164,25 @@ pub fn init(cx: &mut App) {
             return;
         }
         if !project.is_via_collab() {
+            workspace.register_action(merge_branch::open);
+            workspace.register_action(
+                |workspace, action: &git_ui_core::PullRepository, window, cx| {
+                    if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+                        panel.update(cx, |panel, cx| {
+                            panel.pull(Some(action.repository.clone()), false, window, cx);
+                        });
+                    }
+                },
+            );
+            workspace.register_action(
+                |workspace, action: &git_ui_core::PushRepository, window, cx| {
+                    if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+                        panel.update(cx, |panel, cx| {
+                            panel.push(Some(action.repository.clone()), false, false, window, cx);
+                        });
+                    }
+                },
+            );
             workspace.register_action(
                 |workspace, _: &zed_actions::git::CreatePullRequest, window, cx| {
                     if let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) {
@@ -193,7 +213,7 @@ pub fn init(cx: &mut App) {
                     return;
                 };
                 panel.update(cx, |panel, cx| {
-                    panel.push(false, false, window, cx);
+                    panel.push(None, false, false, window, cx);
                 });
             });
             workspace.register_action(|workspace, _: &git::PushTo, window, cx| {
@@ -201,7 +221,7 @@ pub fn init(cx: &mut App) {
                     return;
                 };
                 panel.update(cx, |panel, cx| {
-                    panel.push(false, true, window, cx);
+                    panel.push(None, false, true, window, cx);
                 });
             });
             workspace.register_action(|workspace, _: &git::ForcePush, window, cx| {
@@ -209,7 +229,7 @@ pub fn init(cx: &mut App) {
                     return;
                 };
                 panel.update(cx, |panel, cx| {
-                    panel.push(true, false, window, cx);
+                    panel.push(None, true, false, window, cx);
                 });
             });
             workspace.register_action(|workspace, _: &git::Pull, window, cx| {
@@ -217,7 +237,7 @@ pub fn init(cx: &mut App) {
                     return;
                 };
                 panel.update(cx, |panel, cx| {
-                    panel.pull(false, window, cx);
+                    panel.pull(None, false, window, cx);
                 });
             });
             workspace.register_action(|workspace, _: &git::PullRebase, window, cx| {
@@ -225,7 +245,7 @@ pub fn init(cx: &mut App) {
                     return;
                 };
                 panel.update(cx, |panel, cx| {
-                    panel.pull(true, window, cx);
+                    panel.pull(None, true, window, cx);
                 });
             });
         }

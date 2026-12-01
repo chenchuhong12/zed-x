@@ -1,25 +1,25 @@
-# Zed
+> [!IMPORTANT]
+> Remove this line to confirm you've reviewed this PR before submitting.
 
-[![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
-[![CI](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml/badge.svg)](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml)
+# zed-x
 
-Welcome to Zed, a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
+zed-x is a fork of [Zed](https://github.com/zed-industries/zed) with Chinese interface options, Git branch merge and conflict review, and a Codex Light default theme.
 
 ---
 
 ### Installation
 
-On macOS, Linux, and Windows you can [download Zed directly](https://zed.dev/download) or install Zed via your local package manager ([macOS](https://zed.dev/docs/installation#macos)/[Linux](https://zed.dev/docs/linux#installing-via-a-package-manager)/[Windows](https://zed.dev/docs/windows#package-managers)).
+Build zed-x from this repository with `cargo build --release -p zed-x -p cli`. The editor binary is `zed-x` (`zed-x.exe` on Windows).
 
 Other platforms are not yet available:
 
 - Web ([tracking discussion](https://github.com/zed-industries/zed/discussions/26195))
 
-### Developing Zed
+### Developing zed-x
 
-- [Building Zed for macOS](./docs/src/development/macos.md)
-- [Building Zed for Linux](./docs/src/development/linux.md)
-- [Building Zed for Windows](./docs/src/development/windows.md)
+- [macOS build prerequisites](./docs/src/development/macos.md)
+- [Linux build prerequisites](./docs/src/development/linux.md)
+- [Windows build prerequisites](./docs/src/development/windows.md)
 
 ### Contributing
 

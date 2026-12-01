@@ -376,7 +376,7 @@ craneLib.buildPackage (
 
           # Physical location of the CLI must be inside the app bundle as this is used
           # to determine which app to start
-          ln -s "$out/Applications/Zed Nightly.app/Contents/MacOS/cli" $out/bin/zed
+          ln -s "$out/Applications/zed-x Nightly.app/Contents/MacOS/cli" $out/bin/zed
 
           runHook postInstall
         ''
@@ -385,7 +385,7 @@ craneLib.buildPackage (
           runHook preInstall
 
           mkdir -p $out/bin $out/libexec
-          cp $TARGET_DIR/zed $out/libexec/zed-editor
+          cp $TARGET_DIR/zed-x $out/libexec/zed-editor
           cp $TARGET_DIR/cli  $out/bin/zed
           ln -s $out/bin/zed $out/bin/zeditor  # home-manager expects the CLI binary to be here
 

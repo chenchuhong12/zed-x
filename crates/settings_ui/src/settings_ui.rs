@@ -654,6 +654,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::DocumentColorsRenderMode>(render_dropdown)
         .add_basic_renderer::<settings::ThemeSelectionDiscriminants>(render_dropdown)
         .add_basic_renderer::<settings::ThemeAppearanceMode>(render_dropdown)
+        .add_basic_renderer::<settings::InterfaceLanguage>(render_dropdown)
         .add_basic_renderer::<settings::ThemeName>(render_theme_picker)
         .add_basic_renderer::<settings::IconThemeSelectionDiscriminants>(render_dropdown)
         .add_basic_renderer::<settings::IconThemeName>(render_icon_theme_picker)
@@ -896,7 +897,12 @@ fn open_settings_editor_with(
         cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Zed — Settings".into()),
+                    title: Some(
+                        settings::InterfaceLanguageSettings::get_global(cx)
+                            .0
+                            .text("zed-x — Settings", "zed-x — 设置")
+                            .into(),
+                    ),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(12.0), px(12.0))),
                 }),
@@ -1203,7 +1209,8 @@ impl SettingsPageItem {
 
         match self {
             SettingsPageItem::SectionHeader(header) => {
-                SettingsSectionHeader::new(SharedString::new_static(header)).into_any_element()
+                SettingsSectionHeader::new(localized_settings_heading(header, cx))
+                    .into_any_element()
             }
             SettingsPageItem::SettingItem(setting_item) => {
                 let (field_with_padding, _) =
@@ -1798,9 +1805,14 @@ impl SettingsWindow {
         .detach();
 
         let current_file = SettingsUiFile::User;
+        let mut interface_language = settings::InterfaceLanguageSettings::get_global(cx).0;
         let search_bar = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search settings…", window, cx);
+            editor.set_placeholder_text(
+                interface_language.text("Search settings…", "搜索设置…"),
+                window,
+                cx,
+            );
             editor
         });
         cx.subscribe(&search_bar, |this, _, event: &EditorEvent, cx| {
@@ -1819,6 +1831,19 @@ impl SettingsWindow {
         let mut ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
         cx.observe_global_in::<SettingsStore>(window, move |this, window, cx| {
             this.fetch_files(window, cx);
+            let language = settings::InterfaceLanguageSettings::get_global(cx).0;
+            let language_changed = language != interface_language;
+            if language_changed {
+                interface_language = language;
+                window.set_window_title(language.text("zed-x — Settings", "zed-x — 设置"));
+                this.search_bar.update(cx, |editor, cx| {
+                    editor.set_placeholder_text(
+                        language.text("Search settings…", "搜索设置…"),
+                        window,
+                        cx,
+                    );
+                });
+            }
 
             // Whenever settings are changed, it's possible that the changed
             // settings affects the rendering of the `SettingsWindow`, like is
@@ -1827,7 +1852,7 @@ impl SettingsWindow {
             // list item heights may have changed depending on the new font
             // size.
             let new_ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
-            if new_ui_font_size != ui_font_size {
+            if language_changed || new_ui_font_size != ui_font_size {
                 this.list_state.remeasure();
                 ui_font_size = new_ui_font_size;
             }
@@ -2465,7 +2490,7 @@ impl SettingsWindow {
                     SettingsPageItem::SectionHeader(header) => {
                         documents.push(SearchDocument {
                             id: key_index,
-                            words: split_into_words(&[header]),
+                            words: split_into_words(&[header, chinese_settings_heading(header)]),
                         });
                         push_candidates(&mut fuzzy_match_candidates, key_index, header);
                         header_index = item_index;
@@ -2506,6 +2531,12 @@ impl SettingsWindow {
                 }
                 push_candidates(&mut fuzzy_match_candidates, key_index, page.title);
                 push_candidates(&mut fuzzy_match_candidates, key_index, header_str);
+                for heading in [page.title, header_str] {
+                    let chinese_heading = chinese_settings_heading(heading);
+                    if chinese_heading != heading {
+                        push_candidates(&mut fuzzy_match_candidates, key_index, chinese_heading);
+                    }
+                }
 
                 key_lut.push(SearchKeyLUTEntry {
                     page_index,
@@ -3035,7 +3066,11 @@ impl SettingsWindow {
         h_flex()
             .id("settings-ui-search")
             .role(Role::SearchInput)
-            .aria_label("Search Settings")
+            .aria_label(
+                settings::InterfaceLanguageSettings::get_global(cx)
+                    .0
+                    .text("Search Settings", "搜索设置"),
+            )
             .aria_value(a11y_value)
             .track_focus(&self.search_bar.focus_handle(cx))
             .a11y_synthetic_children(a11y_text_runs)
@@ -3240,7 +3275,7 @@ impl SettingsWindow {
                                     .map(|(entry_index, entry)| {
                                         TreeViewItem::new(
                                             ("settings-ui-navbar-entry", entry_index),
-                                            entry.title,
+                                            localized_settings_heading(entry.title, cx),
                                         )
                                         .track_focus(&entry.focus_handle)
                                         .root_item(entry.is_root)
@@ -3555,17 +3590,18 @@ impl SettingsWindow {
             .child(Label::new("/").color(Color::Muted))
             .children(
                 itertools::intersperse(
-                    std::iter::once(self.current_page().title.into()).chain(
-                        self.sub_page_stack
-                            .iter()
-                            .enumerate()
-                            .flat_map(|(index, page)| {
-                                (index == 0)
-                                    .then(|| page.section_header.clone())
-                                    .into_iter()
-                                    .chain(std::iter::once(page.link.title.clone()))
-                            }),
-                    ),
+                    std::iter::once(localized_settings_heading(self.current_page().title, cx))
+                        .chain(
+                            self.sub_page_stack
+                                .iter()
+                                .enumerate()
+                                .flat_map(|(index, page)| {
+                                    (index == 0)
+                                        .then(|| page.section_header.clone())
+                                        .into_iter()
+                                        .chain(std::iter::once(page.link.title.clone()))
+                                }),
+                        ),
                     "/".into(),
                 )
                 .map(|item| Label::new(item).color(Color::Muted)),
@@ -3574,17 +3610,25 @@ impl SettingsWindow {
 
     fn render_no_results(&self, cx: &App) -> impl IntoElement {
         let search_query = self.search_bar.read(cx).text(cx);
+        let language = settings::InterfaceLanguageSettings::get_global(cx).0;
 
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
             .gap_1()
-            .child(Label::new("No Results"))
+            .child(Label::new(language.text("No Results", "没有结果")))
             .child(
-                Label::new(format!("No settings match \"{}\"", search_query))
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+                Label::new(match language {
+                    settings::InterfaceLanguage::English => {
+                        format!("No settings match \"{search_query}\"")
+                    }
+                    settings::InterfaceLanguage::SimplifiedChinese => {
+                        format!("没有与“{search_query}”匹配的设置")
+                    }
+                })
+                .size(LabelSize::Small)
+                .color(Color::Muted),
             )
     }
 
@@ -3632,8 +3676,12 @@ impl SettingsWindow {
                         .px_8()
                         .when(settings_window.sub_page_stack.is_empty(), |element| {
                             element.when_some(root_nav_label, |element, title| {
-                                element
-                                    .child(Label::new(title).size(LabelSize::Large).mt_2().mb_3())
+                                element.child(
+                                    Label::new(localized_settings_heading(title, cx))
+                                        .size(LabelSize::Large)
+                                        .mt_2()
+                                        .mb_3(),
+                                )
                             })
                         })
                         .into_any_element();
@@ -3789,7 +3837,12 @@ impl SettingsWindow {
             page_content
                 .when(self.sub_page_stack.is_empty(), |this| {
                     this.when_some(root_nav_label, |this, title| {
-                        this.child(Label::new(title).size(LabelSize::Large).mt_2().mb_3())
+                        this.child(
+                            Label::new(localized_settings_heading(title, cx))
+                                .size(LabelSize::Large)
+                                .mt_2()
+                                .mb_3(),
+                        )
                     })
                 })
                 .children(items.iter().copied().enumerate().map(
@@ -5230,6 +5283,41 @@ where
     .tab_index(0)
     .title_case(should_do_titlecase)
     .into_any_element()
+}
+
+fn localized_settings_heading(english: &'static str, cx: &App) -> SharedString {
+    settings::InterfaceLanguageSettings::get_global(cx)
+        .0
+        .text(english, chinese_settings_heading(english))
+        .into()
+}
+
+fn chinese_settings_heading(english: &str) -> &str {
+    match english {
+        "General" => "常规",
+        "General Settings" => "常规设置",
+        "Appearance" => "外观",
+        "Theme" => "主题",
+        "Fonts" => "字体",
+        "Keymap" => "快捷键",
+        "Editor" => "编辑器",
+        "Languages & Tools" => "编程语言与工具",
+        "Search & Files" => "搜索与文件",
+        "Window & Layout" => "窗口与布局",
+        "Panels" => "面板",
+        "Project Panel" => "项目面板",
+        "Git Panel" => "Git 面板",
+        "Debugger" => "调试器",
+        "Terminal" => "终端",
+        "Version Control" => "版本控制",
+        "Collaboration" => "协作",
+        "Network" => "网络",
+        "Developer" => "开发者",
+        "Security" => "安全",
+        "Privacy" => "隐私",
+        "Updates" => "更新",
+        _ => english,
+    }
 }
 
 fn render_picker_trigger_button(id: SharedString, label: SharedString) -> Button {

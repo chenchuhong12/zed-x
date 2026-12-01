@@ -16,6 +16,24 @@ pub mod worktree_names;
 pub mod worktree_picker;
 pub mod worktree_service;
 
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = git, no_json, no_register)]
+pub struct MergeBranch {
+    pub repository: Entity<Repository>,
+}
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = git, no_json, no_register)]
+pub struct PullRepository {
+    pub repository: Entity<Repository>,
+}
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = git, no_json, no_register)]
+pub struct PushRepository {
+    pub repository: Entity<Repository>,
+}
+
 /// A type-erased picker view, e.g. for the title bar's branch popover.
 ///
 /// The concrete picker lives in a higher-level crate, which installs a

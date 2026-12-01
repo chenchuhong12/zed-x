@@ -127,6 +127,8 @@ To create a lightweight tag at `HEAD`, use {#action git::CreateTagAtHead} from t
 
 Fetch, push, or pull from your Git repository in Zed via the buttons available on the Git Panel or via the Command Palette by looking at the respective actions: {#action git::Fetch}, {#action git::Push}, and {#action git::Pull}.
 
+In a local project, you can also right-click a file or folder in the Project Panel and choose **Git > Pull** or **Git > Push**. The command uses the repository that contains the selected file or folder, even when another repository is active in the Git Panel.
+
 ### Push Configuration
 
 Zed respects Git's push configuration. When pushing, Zed checks the following in order:
@@ -234,6 +236,14 @@ If your project contains multiple Git repositories (i.e., multi-root folders), Z
 Non-Git folders in the same project are included in the new workspace as-is.
 
 ## Merge Conflicts
+
+In a trusted local project, right-click a file or folder in the Project Panel and choose **Git > Merge Branch…**. Select a local or remote-tracking branch. The confirmation shows which branch will receive the changes and the path of its repository. Merging does not switch branches or push to a remote.
+
+The **Merge Results** dialog lists the files changed by the pending merge. Use **View Diff** to inspect a staged file or **Resolve Conflict** to open a conflicted file and the Git Panel. Save the resolution and stage it in the Git Panel, then click **Back to Merge Results** in the notification or choose **Git > Review Merge…**. Closing the dialog leaves the merge in progress.
+
+When all conflicts are resolved and all tracked changes are staged, review the commit message and choose **Commit** or **Commit and Push**. This workflow creates a merge commit even when the target could fast-forward, so you can review the result before committing. Commit or stash existing tracked changes before starting a merge.
+
+For conflicts outside an in-progress merge, use **Git > Resolve Conflicts…** to open the Git Panel for that repository and the first conflicting file Zed can locate in the project.
 
 When you encounter merge conflicts after a merge, rebase, or pull, Zed highlights the conflicting regions in your files and displays resolution buttons above each conflict.
 

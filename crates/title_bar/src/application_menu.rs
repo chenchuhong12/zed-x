@@ -56,11 +56,14 @@ impl ApplicationMenu {
 
         let entries = Self::build_entries(menus);
         let mut disable_ai = DisableAiSettings::get_global(cx).disable_ai;
+        let mut interface_language = settings::InterfaceLanguageSettings::get_global(cx).0;
         let settings_subscription =
             cx.observe_global::<SettingsStore>(move |application_menu, cx| {
                 let new_disable_ai = DisableAiSettings::get_global(cx).disable_ai;
-                if new_disable_ai != disable_ai {
+                let new_language = settings::InterfaceLanguageSettings::get_global(cx).0;
+                if new_disable_ai != disable_ai || new_language != interface_language {
                     disable_ai = new_disable_ai;
+                    interface_language = new_language;
                     for entry in &application_menu.entries {
                         if entry.handle.is_deployed() {
                             entry.handle.hide(cx);

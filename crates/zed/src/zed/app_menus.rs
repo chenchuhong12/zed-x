@@ -2,11 +2,12 @@ use collab_ui::collab_panel;
 use gpui::{App, Menu, MenuItem, OsAction};
 use project::DisableAiSettings;
 use release_channel::ReleaseChannel;
-use settings::Settings;
+use settings::{InterfaceLanguage, InterfaceLanguageSettings, Settings};
 use terminal_view::terminal_panel;
 use zed_actions::{Quit, assistant, debug_panel, dev, git_panel, project_panel};
 
 pub fn app_menus(cx: &mut App) -> Vec<Menu> {
+    let language = InterfaceLanguageSettings::get_global(cx).0;
     let mut view_items = vec![
         MenuItem::action(
             "Zoom In",
@@ -66,12 +67,12 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         view_items.push(MenuItem::separator());
     }
 
-    vec![
+    let mut menus = vec![
         Menu {
-            name: "Zed".into(),
+            name: "zed-x".into(),
             disabled: false,
             items: vec![
-                MenuItem::action("About Zed", zed_actions::About),
+                MenuItem::action("About zed-x", zed_actions::About),
                 MenuItem::action("Check for Updates", auto_update::Check),
                 MenuItem::separator(),
                 MenuItem::submenu(Menu::new("Settings").items([
@@ -337,5 +338,161 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 ),
             ],
         },
-    ]
+    ];
+
+    if language == InterfaceLanguage::SimplifiedChinese {
+        for menu in &mut menus {
+            localize_menu(menu);
+        }
+    }
+    menus
+}
+
+fn localize_menu(menu: &mut Menu) {
+    if !cfg!(target_os = "macos") || menu.name != "Window" {
+        if let Some(name) = chinese_menu_label(&menu.name) {
+            menu.name = name.into();
+        }
+    }
+    for item in &mut menu.items {
+        match item {
+            MenuItem::Submenu(menu) => localize_menu(menu),
+            MenuItem::Action { name, .. } | MenuItem::SystemMenu(gpui::OsMenu { name, .. }) => {
+                if let Some(label) = chinese_menu_label(name) {
+                    *name = label.into();
+                }
+            }
+            MenuItem::Separator => {}
+        }
+    }
+}
+
+fn chinese_menu_label(label: &str) -> Option<&'static str> {
+    Some(match label {
+        "About zed-x" => "关于 zed-x",
+        "Check for Updates" => "检查更新",
+        "Settings" => "设置",
+        "Open Settings" => "打开设置",
+        "Open Settings File" => "打开设置文件",
+        "Open Project Settings" => "打开项目设置",
+        "Open Project Settings File" => "打开项目设置文件",
+        "Open Default Settings" => "打开默认设置",
+        "Open Keymap" => "打开快捷键设置",
+        "Open Keymap File" => "打开快捷键文件",
+        "Open Default Key Bindings" => "打开默认快捷键",
+        "Select Theme..." => "选择主题…",
+        "Select Icon Theme..." => "选择图标主题…",
+        "Services" => "服务",
+        "Extensions" => "扩展",
+        "Install CLI" => "安装命令行工具",
+        "Hide Zed" => "隐藏 Zed",
+        "Hide Others" => "隐藏其他应用",
+        "Show All" => "显示全部应用",
+        "Quit Zed" => "退出 Zed",
+        "File" => "文件",
+        "New" => "新建文件",
+        "New Window" => "新建窗口",
+        "Open File..." => "打开文件…",
+        "Open Folder..." => "打开文件夹…",
+        "Open…" => "打开…",
+        "Open Recent…" => "打开最近项目…",
+        "Open Remote…" => "打开远程项目…",
+        "Add Folder to Project…" => "将文件夹添加到项目…",
+        "Save" => "保存",
+        "Save As…" => "另存为…",
+        "Save All" => "全部保存",
+        "Close Editor" => "关闭编辑器",
+        "Close Project" => "关闭项目",
+        "Close Window" => "关闭窗口",
+        "Edit" => "编辑",
+        "Undo" => "撤销",
+        "Redo" => "重做",
+        "Cut" => "剪切",
+        "Copy" => "复制",
+        "Copy and Trim" => "复制并去除首尾空白",
+        "Paste" => "粘贴",
+        "Find" => "查找",
+        "Find in Project" => "在项目中查找",
+        "Toggle Line Comment" => "切换行注释",
+        "Selection" => "选择",
+        "Select All" => "全选",
+        "Expand Selection" => "扩大选区",
+        "Shrink Selection" => "缩小选区",
+        "Select Next Sibling" => "选择下一个同级节点",
+        "Select Previous Sibling" => "选择上一个同级节点",
+        "Add Cursor Above" => "在上方添加光标",
+        "Add Cursor Below" => "在下方添加光标",
+        "Select Next Occurrence" => "选择下一个匹配项",
+        "Select Previous Occurrence" => "选择上一个匹配项",
+        "Select All Occurrences" => "选择所有匹配项",
+        "Move Line Up" => "上移当前行",
+        "Move Line Down" => "下移当前行",
+        "Duplicate Selection" => "复制选区到下一行",
+        "View" => "视图",
+        "Zoom In" => "放大",
+        "Zoom Out" => "缩小",
+        "Reset Zoom" => "重置缩放",
+        "Reset All Zoom" => "重置所有缩放",
+        "Toggle Left Dock" => "切换左侧栏",
+        "Toggle Right Dock" => "切换右侧栏",
+        "Toggle Bottom Dock" => "切换底部栏",
+        "Toggle All Docks" => "切换所有侧栏",
+        "Editor Layout" => "编辑器布局",
+        "Split Up" => "向上拆分",
+        "Split Down" => "向下拆分",
+        "Split Left" => "向左拆分",
+        "Split Right" => "向右拆分",
+        "Project Panel" => "项目面板",
+        "Outline Panel" => "大纲面板",
+        "Collab Panel" => "协作面板",
+        "Terminal Panel" => "终端面板",
+        "Debugger Panel" => "调试面板",
+        "Agent Panel" => "智能助手面板",
+        "Git Panel" => "Git 面板",
+        "Diagnostics" => "诊断",
+        "Toggle GPUI Inspector" => "切换 GPUI 检查器",
+        "Go" => "转到",
+        "Back" => "后退",
+        "Forward" => "前进",
+        "Command Palette..." => "命令面板…",
+        "Go to File..." => "转到文件…",
+        "Go to Symbol in Editor..." => "转到编辑器中的符号…",
+        "Go to Line/Column..." => "转到行或列…",
+        "Go to Definition" => "转到定义",
+        "Go to Declaration" => "转到声明",
+        "Go to Type Definition" => "转到类型定义",
+        "Find All References" => "查找所有引用",
+        "Show Incoming Calls" => "查看调用方",
+        "Show Outgoing Calls" => "查看被调用方",
+        "Next Problem" => "下一个问题",
+        "Previous Problem" => "上一个问题",
+        "Run" => "运行",
+        "Spawn Task" => "运行任务",
+        "Start Debugger" => "启动调试器",
+        "Edit tasks.json…" => "编辑 tasks.json…",
+        "Edit debug.json…" => "编辑 debug.json…",
+        "Continue" => "继续",
+        "Step Over" => "单步跳过",
+        "Step Into" => "单步进入",
+        "Step Out" => "单步跳出",
+        "Toggle Breakpoint" => "切换断点",
+        "Edit Breakpoint" => "编辑断点",
+        "Clear All Breakpoints" => "清除所有断点",
+        "Window" => "窗口",
+        "Minimize" => "最小化",
+        "Zoom" => "缩放窗口",
+        "Help" => "帮助",
+        "View Release Notes Locally" => "查看本地发布说明",
+        "View Telemetry" => "查看遥测数据",
+        "View Dependency Licenses" => "查看依赖许可证",
+        "Show Welcome" => "显示欢迎页",
+        "File Bug Report..." => "报告问题…",
+        "Request Feature..." => "建议功能…",
+        "Email Us..." => "发送邮件…",
+        "Documentation" => "文档",
+        "Zed Repository" => "Zed 源码仓库",
+        "Zed Twitter" => "Zed 的 Twitter",
+        "Join the Team" => "加入团队",
+        _ => return None,
+    })
 }

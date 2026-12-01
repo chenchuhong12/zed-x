@@ -13,7 +13,7 @@ use gpui::{
 use picker::{Picker, PickerDelegate, PickerEditorPosition};
 use project::git_store::{Repository, RepositoryEvent};
 use project::project_settings::ProjectSettings;
-use settings::Settings;
+use settings::{InterfaceLanguageSettings, Settings};
 
 use std::sync::Arc;
 use time::OffsetDateTime;
@@ -1284,13 +1284,19 @@ impl PickerDelegate for BranchListDelegate {
         "branch picker"
     }
 
-    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
+    fn placeholder_text(&self, _window: &mut Window, cx: &mut App) -> Arc<str> {
+        let language = InterfaceLanguageSettings::get_global(cx).0;
         match self.state {
-            PickerState::List if self.is_select_only() => "Select a branch…",
-            PickerState::List | PickerState::NewRemote | PickerState::NewBranch => {
-                "Switch or type to create a branch…"
+            PickerState::List if self.is_select_only() => {
+                language.text("Select a branch…", "选择分支…")
             }
-            PickerState::CreateRemote(_) => "Enter a name for this remote…",
+            PickerState::List | PickerState::NewRemote | PickerState::NewBranch => language.text(
+                "Switch or type to create a branch…",
+                "选择分支，或输入名称创建分支…",
+            ),
+            PickerState::CreateRemote(_) => {
+                language.text("Enter a name for this remote…", "输入远程仓库名称…")
+            }
         }
         .into()
     }

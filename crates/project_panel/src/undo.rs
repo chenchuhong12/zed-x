@@ -141,6 +141,7 @@ use gpui::{
 use markdown::{Markdown, MarkdownElement};
 use project::Project;
 use project::{ProjectPath, WorktreeId};
+use settings::{InterfaceLanguageSettings, Settings};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{collections::VecDeque, sync::Arc};
 use ui::{App, TextSize};
@@ -988,15 +989,21 @@ impl Inner {
     where
         S: AsRef<str>,
     {
-        let prompt = ProjectPanel::build_removal_prompt(RemovalKind::Trash, names, dirty_buffers);
         let answer = self
             .panel
             .update_in(cx, |_panel, window, cx| {
+                let language = InterfaceLanguageSettings::get_global(cx).0;
+                let prompt = ProjectPanel::build_removal_prompt(
+                    RemovalKind::Trash,
+                    names,
+                    dirty_buffers,
+                    language,
+                );
                 window.prompt(
                     PromptLevel::Info,
                     &prompt.message,
                     prompt.detail,
-                    &[prompt.confirmation_label, "Cancel"],
+                    &[prompt.confirmation_label, prompt.cancel_label],
                     cx,
                 )
             })?

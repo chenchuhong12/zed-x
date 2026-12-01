@@ -147,7 +147,7 @@ impl GitPanel {
         self.changes_mode_changed(window, cx);
     }
 
-    pub(super) fn enter_uncommitted_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn enter_uncommitted_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A request waiting on the lookup usually leaves the panel in
         // uncommitted mode, so this drops it before the early return.
         self.cancel_pending_branch_changes();

@@ -1105,6 +1105,14 @@ impl GitRepository for FakeGitRepository {
         async { Ok(()) }.boxed()
     }
 
+    fn merge_branch(
+        &self,
+        _source_ref: SharedString,
+        _expected_head: SharedString,
+    ) -> BoxFuture<'_, Result<git::repository::MergeOutcome>> {
+        async { bail!("Merging requires a real Git repository") }.boxed()
+    }
+
     fn change_branch(&self, name: String) -> BoxFuture<'_, Result<()>> {
         self.with_state_async(true, |state| {
             state.current_branch_name = Some(name);

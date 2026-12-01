@@ -341,13 +341,13 @@ pub enum ThemeSelection {
     },
 }
 
-pub const DEFAULT_LIGHT_THEME: &'static str = "One Light";
-pub const DEFAULT_DARK_THEME: &'static str = "One Dark";
+pub const DEFAULT_LIGHT_THEME: &'static str = "Codex Light";
+pub const DEFAULT_DARK_THEME: &'static str = "Codex Dark";
 
 impl Default for ThemeSelection {
     fn default() -> Self {
         Self::Dynamic {
-            mode: ThemeAppearanceMode::default(),
+            mode: ThemeAppearanceMode::Light,
             light: ThemeName(DEFAULT_LIGHT_THEME.into()),
             dark: ThemeName(DEFAULT_DARK_THEME.into()),
         }

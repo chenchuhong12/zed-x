@@ -43,8 +43,8 @@ use rayon::slice::ParallelSliceMut;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{
-    DockSide, ProjectPanelEntrySpacing, Settings, SettingsStore, ShowDiagnostics, ShowIndentGuides,
-    update_settings_file,
+    DockSide, InterfaceLanguage, InterfaceLanguageSettings, ProjectPanelEntrySpacing, Settings,
+    SettingsStore, ShowDiagnostics, ShowIndentGuides, update_settings_file,
 };
 use smallvec::SmallVec;
 use std::{
@@ -92,6 +92,16 @@ use crate::{
 
 const PROJECT_PANEL_KEY: &str = "ProjectPanel";
 const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
+
+fn reveal_in_file_manager_label(is_remote: bool, language: InterfaceLanguage) -> &'static str {
+    if cfg!(target_os = "macos") && !is_remote {
+        language.text("Reveal in Finder", "在 Finder 中显示")
+    } else if cfg!(target_os = "windows") && !is_remote {
+        language.text("Reveal in File Explorer", "在文件资源管理器中显示")
+    } else {
+        language.text("Reveal in File Manager", "在文件管理器中显示")
+    }
+}
 
 struct VisibleEntriesForWorktree {
     worktree_id: WorktreeId,
@@ -704,6 +714,7 @@ struct RemovalPrompt {
     message: String,
     detail: Option<&'static str>,
     confirmation_label: &'static str,
+    cancel_label: &'static str,
 }
 
 enum RemovalKind {
@@ -1172,147 +1183,276 @@ impl ProjectPanel {
                     || (settings.hide_root && visible_worktrees_count == 1));
             let should_show_compare = !is_dir && self.file_abs_paths_to_diff(cx).is_some();
 
-            let (has_git_repo, has_history) = {
+            let (git_repo, has_history) = {
                 let project_path = project::ProjectPath {
                     worktree_id,
                     path: entry.path.clone(),
                 };
                 let git_store = project.git_store().read(cx);
-                let has_git_repo = git_store
+                let repository = git_store
                     .repository_and_path_for_project_path(&project_path, cx)
-                    .is_some();
-                let has_history = has_git_repo
+                    .map(|(repository, _)| repository);
+                let has_history = repository.is_some()
                     && !git_store
                         .project_path_git_status(&project_path, cx)
                         .is_some_and(|status| status.is_created());
-                (has_git_repo, has_history)
+                (repository, has_history)
             };
 
+            let git_menu_target =
+                git_repo
+                    .clone()
+                    .filter(|_| project.is_local())
+                    .map(|repository| {
+                        let repo = repository.read(cx);
+                        let has_merge = repo.merge.message.is_some();
+                        let has_conflicts = repo.status_summary().conflict > 0;
+                        (repository, has_merge, has_conflicts)
+                    });
+
             let has_pasteable_content = self.has_pasteable_content(cx);
+            let language = InterfaceLanguageSettings::get_global(cx).0;
             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
                     if is_read_only {
                         menu.when(is_markdown, |menu| {
-                            menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
+                            menu.action(
+                                language.text("Open Markdown Preview", "打开 Markdown 预览"),
+                                Box::new(OpenMarkdownPreview),
+                            )
                         })
                         .when(is_svg, |menu| {
-                            menu.action("Open SVG Preview", Box::new(OpenSvgPreview))
+                            menu.action(
+                                language.text("Open SVG Preview", "打开 SVG 预览"),
+                                Box::new(OpenSvgPreview),
+                            )
                         })
                         .when(is_dir, |menu| {
-                            menu.action("Search Inside", Box::new(NewSearchInDirectory))
+                            menu.action(
+                                language.text("Search Inside", "在文件夹中搜索"),
+                                Box::new(NewSearchInDirectory),
+                            )
                         })
                     } else {
-                        menu.action("New File", Box::new(NewFile))
-                            .action("New Folder", Box::new(NewDirectory))
+                        menu.action(language.text("New File", "新建文件"), Box::new(NewFile))
+                            .action(
+                                language.text("New Folder", "新建文件夹"),
+                                Box::new(NewDirectory),
+                            )
                             .separator()
                             .when(is_local, |menu| {
                                 menu.action(
-                                    ui::utils::reveal_in_file_manager_label(is_remote),
+                                    reveal_in_file_manager_label(is_remote, language),
                                     Box::new(RevealInFileManager),
                                 )
                             })
                             .when(is_local, |menu| {
-                                menu.action("Open in Default App", Box::new(OpenWithSystem))
+                                menu.action(
+                                    language.text("Open in Default App", "使用默认应用打开"),
+                                    Box::new(OpenWithSystem),
+                                )
                             })
-                            .action("Open in Terminal", Box::new(OpenInTerminal))
+                            .action(
+                                language.text("Open in Terminal", "在终端中打开"),
+                                Box::new(OpenInTerminal),
+                            )
                             .when(is_markdown, |menu| {
-                                menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
+                                menu.action(
+                                    language.text("Open Markdown Preview", "打开 Markdown 预览"),
+                                    Box::new(OpenMarkdownPreview),
+                                )
                             })
                             .when(is_svg, |menu| {
-                                menu.action("Open SVG Preview", Box::new(OpenSvgPreview))
+                                menu.action(
+                                    language.text("Open SVG Preview", "打开 SVG 预览"),
+                                    Box::new(OpenSvgPreview),
+                                )
                             })
                             .when(is_dir, |menu| {
-                                menu.separator()
-                                    .action("Find in Folder…", Box::new(NewSearchInDirectory))
+                                menu.separator().action(
+                                    language.text("Find in Folder…", "在文件夹中查找…"),
+                                    Box::new(NewSearchInDirectory),
+                                )
                             })
                             .when(is_unfoldable, |menu| {
-                                menu.action("Unfold Directory", Box::new(UnfoldDirectory))
+                                menu.action(
+                                    language.text("Unfold Directory", "展开目录"),
+                                    Box::new(UnfoldDirectory),
+                                )
                             })
                             .when(is_foldable, |menu| {
-                                menu.action("Fold Directory", Box::new(FoldDirectory))
+                                menu.action(
+                                    language.text("Fold Directory", "折叠目录"),
+                                    Box::new(FoldDirectory),
+                                )
                             })
                             .when(should_show_compare, |menu| {
-                                menu.separator()
-                                    .action("Compare Marked Files", Box::new(CompareMarkedFiles))
+                                menu.separator().action(
+                                    language.text("Compare Marked Files", "比较已标记文件"),
+                                    Box::new(CompareMarkedFiles),
+                                )
                             })
                             .separator()
-                            .action("Cut", Box::new(Cut))
-                            .action("Copy", Box::new(Copy))
-                            .action("Duplicate", Box::new(Duplicate))
-                            .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
+                            .action(language.text("Cut", "剪切"), Box::new(Cut))
+                            .action(language.text("Copy", "复制"), Box::new(Copy))
+                            .action(language.text("Duplicate", "创建副本"), Box::new(Duplicate))
+                            .action_disabled_when(
+                                !has_pasteable_content,
+                                language.text("Paste", "粘贴"),
+                                Box::new(Paste),
+                            )
                             .when(!is_collab, |menu| {
                                 let can_undo = self.undo_manager.can_undo();
                                 let can_redo = self.undo_manager.can_redo();
 
-                                menu.action_disabled_when(!can_undo, "Undo", Box::new(Undo))
-                                    .action_disabled_when(!can_redo, "Redo", Box::new(Redo))
+                                menu.action_disabled_when(
+                                    !can_undo,
+                                    language.text("Undo", "撤销"),
+                                    Box::new(Undo),
+                                )
+                                .action_disabled_when(
+                                    !can_redo,
+                                    language.text("Redo", "重做"),
+                                    Box::new(Redo),
+                                )
                             })
                             .when(is_remote, |menu| {
-                                menu.separator()
-                                    .action("Download...", Box::new(DownloadFromRemote))
+                                menu.separator().action(
+                                    language.text("Download...", "下载…"),
+                                    Box::new(DownloadFromRemote),
+                                )
                             })
                             .separator()
-                            .action("Copy Path", Box::new(zed_actions::workspace::CopyPath))
                             .action(
-                                "Copy Relative Path",
+                                language.text("Copy Path", "复制路径"),
+                                Box::new(zed_actions::workspace::CopyPath),
+                            )
+                            .action(
+                                language.text("Copy Relative Path", "复制相对路径"),
                                 Box::new(zed_actions::workspace::CopyRelativePath),
                             )
-                            .when(has_git_repo, |menu| {
+                            .when(git_repo.is_some(), |menu| {
                                 menu.separator()
+                                    .when_some(
+                                        git_menu_target,
+                                        |menu, (repository, has_merge, has_conflicts)| {
+                                            let focus = self.focus_handle.clone();
+                                            menu.submenu("Git", move |menu, _, _| {
+                                                let label = if has_merge {
+                                                    language.text("Review Merge…", "查看合并结果…")
+                                                } else if has_conflicts {
+                                                    language.text("Resolve Conflicts…", "解决冲突…")
+                                                } else {
+                                                    language.text("Merge Branch…", "合并分支…")
+                                                };
+                                                menu.context(focus.clone())
+                                                    .action(
+                                                        language.text("Pull", "拉取"),
+                                                        Box::new(git_ui_core::PullRepository {
+                                                            repository: repository.clone(),
+                                                        }),
+                                                    )
+                                                    .action(
+                                                        language.text("Push", "推送"),
+                                                        Box::new(git_ui_core::PushRepository {
+                                                            repository: repository.clone(),
+                                                        }),
+                                                    )
+                                                    .separator()
+                                                    .action(
+                                                        label,
+                                                        Box::new(git_ui_core::MergeBranch {
+                                                            repository: repository.clone(),
+                                                        }),
+                                                    )
+                                            })
+                                        },
+                                    )
                                     .when(!is_dir && self.has_git_changes(entry_id), |menu| {
                                         menu.action(
-                                            "Restore File",
+                                            language.text("Restore File", "恢复文件"),
                                             Box::new(git::RestoreFile { skip_prompt: false }),
                                         )
                                     })
-                                    .action("Add to .gitignore", Box::new(git::AddToGitignore))
                                     .action(
-                                        "Add to .git/info/exclude",
+                                        language.text("Add to .gitignore", "添加到 .gitignore"),
+                                        Box::new(git::AddToGitignore),
+                                    )
+                                    .action(
+                                        language.text(
+                                            "Add to .git/info/exclude",
+                                            "添加到 .git/info/exclude",
+                                        ),
                                         Box::new(git::AddToGitInfoExclude),
                                     )
                                     .when(has_history, |menu| {
-                                        menu.action("View History", Box::new(git::FileHistory))
+                                        menu.action(
+                                            language.text("View History", "查看历史记录"),
+                                            Box::new(git::FileHistory),
+                                        )
                                     })
                                     .when(!is_dir, |menu| {
                                         menu.action(
-                                            "Open File Permalink",
+                                            language
+                                                .text("Open File Permalink", "打开文件永久链接"),
                                             git::OpenFilePermalink.boxed_clone(),
                                         )
                                         .action(
-                                            "Copy File Permalink",
+                                            language
+                                                .text("Copy File Permalink", "复制文件永久链接"),
                                             git::CopyFilePermalink.boxed_clone(),
                                         )
                                     })
                             })
                             .when(!should_hide_rename, |menu| {
-                                menu.separator().action("Rename", Box::new(Rename))
+                                menu.separator()
+                                    .action(language.text("Rename", "重命名"), Box::new(Rename))
                             })
                             .when(!is_root && !is_collab, |menu| {
-                                menu.action("Trash", Box::new(Trash { skip_prompt: false }))
+                                menu.action(
+                                    language.text("Trash", "移至回收站"),
+                                    Box::new(Trash { skip_prompt: false }),
+                                )
                             })
                             .when(!is_root, |menu| {
-                                menu.action("Delete", Box::new(Delete { skip_prompt: false }))
+                                menu.action(
+                                    language.text("Delete", "删除"),
+                                    Box::new(Delete { skip_prompt: false }),
+                                )
                             })
                             .when(!is_collab && is_root, |menu| {
                                 menu.separator()
                                     .action(
-                                        "Add Folders to Project…",
+                                        language
+                                            .text("Add Folders to Project…", "将文件夹添加到项目…"),
                                         Box::new(workspace::AddFolderToProject),
                                     )
-                                    .action("Remove from Project", Box::new(RemoveFromProject))
+                                    .action(
+                                        language.text("Remove from Project", "从项目中移除"),
+                                        Box::new(RemoveFromProject),
+                                    )
                             })
                             .when(is_dir && !is_root, |menu| {
                                 menu.separator()
-                                    .action("Expand All", Box::new(ExpandSelectedEntryAndChildren))
                                     .action(
-                                        "Collapse All",
+                                        language.text("Expand All", "全部展开"),
+                                        Box::new(ExpandSelectedEntryAndChildren),
+                                    )
+                                    .action(
+                                        language.text("Collapse All", "全部折叠"),
                                         Box::new(CollapseSelectedEntryAndChildren),
                                     )
                             })
                             .when(is_dir && is_root, |menu| {
                                 menu.separator()
-                                    .action("Expand All", Box::new(ExpandAllEntries))
-                                    .action("Collapse All", Box::new(CollapseAllEntries))
+                                    .action(
+                                        language.text("Expand All", "全部展开"),
+                                        Box::new(ExpandAllEntries),
+                                    )
+                                    .action(
+                                        language.text("Collapse All", "全部折叠"),
+                                        Box::new(CollapseAllEntries),
+                                    )
                             })
                     }
                 })
@@ -2669,8 +2809,22 @@ impl ProjectPanel {
             let file_name = entry.path.file_name()?.to_string();
 
             let answer = if !action.skip_prompt {
-                let prompt = format!("Discard changes to {}?", MarkdownInlineCode(&file_name));
-                Some(window.prompt(PromptLevel::Info, &prompt, None, &["Restore", "Cancel"], cx))
+                let language = InterfaceLanguageSettings::get_global(cx).0;
+                let name = MarkdownInlineCode(&file_name);
+                let prompt = match language {
+                    InterfaceLanguage::English => format!("Discard changes to {name}?"),
+                    InterfaceLanguage::SimplifiedChinese => format!("要放弃对 {name} 的改动吗？"),
+                };
+                Some(window.prompt(
+                    PromptLevel::Info,
+                    &prompt,
+                    None,
+                    &[
+                        language.text("Restore", "恢复"),
+                        language.text("Cancel", "取消"),
+                    ],
+                    cx,
+                ))
             } else {
                 None
             };
@@ -2691,7 +2845,15 @@ impl ProjectPanel {
                 if let Err(e) = task.await {
                     panel
                         .update(cx, |panel, cx| {
-                            let message = format!("Failed to restore {}: {}", file_name, e);
+                            let language = InterfaceLanguageSettings::get_global(cx).0;
+                            let message = match language {
+                                InterfaceLanguage::English => {
+                                    format!("Failed to restore {file_name}: {e}")
+                                }
+                                InterfaceLanguage::SimplifiedChinese => {
+                                    format!("无法恢复 {file_name}：{e}")
+                                }
+                            };
                             let toast = StatusToast::new(message, cx, |this, _| {
                                 this.icon(
                                     Icon::new(IconName::XCircle)
@@ -2763,7 +2925,15 @@ impl ProjectPanel {
                 if let Err(e) = receiver.await? {
                     if let Some(workspace) = workspace.upgrade() {
                         cx.update(|cx| {
-                            let message = format!("Failed to add to .gitignore: {}", e);
+                            let language = InterfaceLanguageSettings::get_global(cx).0;
+                            let message = match language {
+                                InterfaceLanguage::English => {
+                                    format!("Failed to add to .gitignore: {e}")
+                                }
+                                InterfaceLanguage::SimplifiedChinese => {
+                                    format!("无法添加到 .gitignore：{e}")
+                                }
+                            };
                             let toast = StatusToast::new(message, cx, |this, _| {
                                 this.icon(Icon::new(IconName::XCircle).color(Color::Error))
                                     .dismiss_button(true)
@@ -2810,7 +2980,15 @@ impl ProjectPanel {
                 if let Err(e) = receiver.await? {
                     if let Some(workspace) = workspace.upgrade() {
                         cx.update(|cx| {
-                            let message = format!("Failed to add to .git/info/exclude: {}", e);
+                            let language = InterfaceLanguageSettings::get_global(cx).0;
+                            let message = match language {
+                                InterfaceLanguage::English => {
+                                    format!("Failed to add to .git/info/exclude: {e}")
+                                }
+                                InterfaceLanguage::SimplifiedChinese => {
+                                    format!("无法添加到 .git/info/exclude：{e}")
+                                }
+                            };
                             let toast = StatusToast::new(message, cx, |this, _| {
                                 this.icon(Icon::new(IconName::XCircle).color(Color::Error))
                                     .dismiss_button(true)
@@ -2839,22 +3017,36 @@ impl ProjectPanel {
         kind: RemovalKind,
         names: &[S],
         dirty_buffers: usize,
+        language: InterfaceLanguage,
     ) -> RemovalPrompt
     where
         S: AsRef<str>,
     {
         let (message_start, confirmation_label, detail) = match kind {
-            RemovalKind::Trash => ("Do you want to trash", "Trash", None),
+            RemovalKind::Trash => (
+                "Do you want to trash",
+                language.text("Trash", "移至回收站"),
+                None,
+            ),
             RemovalKind::Delete => (
                 "Are you sure you want to permanently delete",
-                "Delete",
-                Some("This cannot be undone."),
+                language.text("Delete", "删除"),
+                Some(language.text("This cannot be undone.", "此操作无法撤销。")),
             ),
         };
 
-        let mut message = match names {
-            [name] => format!("{message_start} {}?", MarkdownInlineCode(name.as_ref())),
-            _ => {
+        let mut message = match (language, names) {
+            (InterfaceLanguage::English, [name]) => {
+                format!("{message_start} {}?", MarkdownInlineCode(name.as_ref()))
+            }
+            (InterfaceLanguage::SimplifiedChinese, [name]) => {
+                let name = MarkdownInlineCode(name.as_ref());
+                match kind {
+                    RemovalKind::Trash => format!("要将 {name} 移至回收站吗？"),
+                    RemovalKind::Delete => format!("要永久删除 {name} 吗？"),
+                }
+            }
+            (language, _) => {
                 const CUTOFF_POINT: usize = 10;
                 let mut listed_names = names
                     .iter()
@@ -2862,38 +3054,60 @@ impl ProjectPanel {
                     .map(|name| MarkdownInlineCode(name.as_ref()).to_string())
                     .collect::<Vec<_>>();
                 let omitted_count = names.len().saturating_sub(CUTOFF_POINT);
-                if omitted_count == 1 {
-                    listed_names.push(".. 1 file not shown".into());
-                } else if omitted_count > 1 {
-                    listed_names.push(format!(".. {omitted_count} files not shown"));
+                if omitted_count > 0 {
+                    listed_names.push(match (language, omitted_count) {
+                        (InterfaceLanguage::English, 1) => ".. 1 file not shown".into(),
+                        (InterfaceLanguage::English, _) => {
+                            format!(".. {omitted_count} files not shown")
+                        }
+                        (InterfaceLanguage::SimplifiedChinese, _) => {
+                            format!("…还有 {omitted_count} 项未显示")
+                        }
+                    });
                 }
 
-                format!(
-                    "{message_start} the following {} files?\n{}",
-                    names.len(),
-                    listed_names.join("\n")
-                )
+                let count = names.len();
+                let listed_names = listed_names.join("\n");
+                match (language, kind) {
+                    (InterfaceLanguage::English, _) => {
+                        format!("{message_start} the following {count} files?\n{listed_names}")
+                    }
+                    (InterfaceLanguage::SimplifiedChinese, RemovalKind::Trash) => {
+                        format!("要将以下 {count} 项移至回收站吗？\n{listed_names}")
+                    }
+                    (InterfaceLanguage::SimplifiedChinese, RemovalKind::Delete) => {
+                        format!("要永久删除以下 {count} 项吗？\n{listed_names}")
+                    }
+                }
             }
         };
-        match dirty_buffers {
-            0 => {}
-            1 if names.len() == 1 => {
-                message.push_str("\n\nIt has unsaved changes, which will be lost.");
-            }
-            1 => {
-                message.push_str("\n\n1 of these has unsaved changes, which will be lost.");
-            }
-            dirty_buffers => {
-                message.push_str(&format!(
-                    "\n\n{dirty_buffers} of these have unsaved changes, which will be lost."
-                ));
-            }
+        if dirty_buffers > 0 {
+            message.push_str("\n\n");
+            let warning = match (language, dirty_buffers) {
+                (InterfaceLanguage::English, 1) if names.len() == 1 => {
+                    "It has unsaved changes, which will be lost.".into()
+                }
+                (InterfaceLanguage::English, 1) => {
+                    "1 of these has unsaved changes, which will be lost.".into()
+                }
+                (InterfaceLanguage::English, _) => {
+                    format!("{dirty_buffers} of these have unsaved changes, which will be lost.")
+                }
+                (InterfaceLanguage::SimplifiedChinese, 1) if names.len() == 1 => {
+                    "未保存的改动将丢失。".into()
+                }
+                (InterfaceLanguage::SimplifiedChinese, _) => {
+                    format!("其中 {dirty_buffers} 项有未保存的改动，这些改动将丢失。")
+                }
+            };
+            message.push_str(&warning);
         }
 
         RemovalPrompt {
             message,
             detail,
             confirmation_label,
+            cancel_label: language.text("Cancel", "取消"),
         }
     }
 
@@ -2946,13 +3160,15 @@ impl ProjectPanel {
                     RemovalKind::Delete
                 };
 
-                let prompt = Self::build_removal_prompt(removal_kind, &names, dirty_buffers);
+                let language = InterfaceLanguageSettings::get_global(cx).0;
+                let prompt =
+                    Self::build_removal_prompt(removal_kind, &names, dirty_buffers, language);
 
                 Some(window.prompt(
                     PromptLevel::Info,
                     &prompt.message,
                     prompt.detail,
-                    &[prompt.confirmation_label, "Cancel"],
+                    &[prompt.confirmation_label, prompt.cancel_label],
                     cx,
                 ))
             } else {

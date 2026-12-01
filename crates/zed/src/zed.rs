@@ -1728,7 +1728,7 @@ fn open_about_window(cx: &mut App) {
     cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("About Zed".into()),
+                title: Some("About zed-x".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(12.), px(12.))),
             }),
@@ -2151,15 +2151,19 @@ pub fn handle_keymap_file_changes(
     let mut old_vim_enabled = VimModeSetting::get_global(cx).0;
     let mut old_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
     let mut old_disable_ai = DisableAiSettings::get_global(cx).disable_ai;
+    let mut old_interface_language = settings::InterfaceLanguageSettings::get_global(cx).0;
 
     cx.observe_global::<SettingsStore>(move |cx| {
         let new_base_keymap = *BaseKeymap::get_global(cx);
         let new_vim_enabled = VimModeSetting::get_global(cx).0;
         let new_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
         let new_disable_ai = DisableAiSettings::get_global(cx).disable_ai;
+        let new_interface_language = settings::InterfaceLanguageSettings::get_global(cx).0;
 
-        if new_disable_ai != old_disable_ai {
+        if new_disable_ai != old_disable_ai || new_interface_language != old_interface_language {
+            old_interface_language = new_interface_language;
             reload_menus(cx);
+            cx.refresh_windows();
         }
 
         if new_base_keymap != old_base_keymap

@@ -134,7 +134,7 @@ fn bump_main(
     outputs: &ResolvedOutputs,
 ) -> steps::NamedJob {
     fn bump_version() -> Step<Run> {
-        named::bash("cargo set-version -p zed --bump minor")
+        named::bash("cargo set-version -p zed-x --bump minor")
     }
 
     let (authenticate, token) = steps::authenticate_as_zippy()

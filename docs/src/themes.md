@@ -31,15 +31,14 @@ You can then export the JSON for [local use](./themes.md#local-themes) or for [p
 Your selected theme is stored in your settings file.
 You can open your settings file from the command palette with {#action zed::OpenSettingsFile} (bound to {#kb zed::OpenSettingsFile}).
 
-By default, Zed maintains two themes: one for light mode and one for dark mode.
-You can set the mode to `"dark"` or `"light"` to ignore the current system mode.
+zed-x starts in light mode with Codex Light. Set `mode` to `"dark"` to use Codex Dark or to `"system"` to follow the system appearance.
 
 ```json [settings]
 {
   "theme": {
-    "mode": "system",
-    "light": "One Light",
-    "dark": "One Dark"
+    "mode": "light",
+    "light": "Codex Light",
+    "dark": "Codex Dark"
   }
 }
 ```
@@ -62,8 +61,8 @@ the first toggle converts it to dynamic theme selection with default themes:
 {
   "theme": {
     "mode": "system",
-    "light": "One Light",
-    "dark": "One Dark"
+    "light": "Codex Light",
+    "dark": "Codex Dark"
   }
 }
 ```
@@ -109,7 +108,7 @@ For example, add the following to your `settings.json` if you wish to override t
 To see a comprehensive list of captures (like `comment` and `comment.doc`) see [Language Extensions: Syntax highlighting](./extensions/languages.md#syntax-highlighting).
 
 To see a list of available theme attributes look at the JSON file for your theme.
-For example, [assets/themes/one/one.json](https://github.com/zed-industries/zed/blob/main/assets/themes/one/one.json) for the default One Dark and One Light themes.
+For example, see [the One theme family](https://github.com/zed-industries/zed/blob/main/assets/themes/one/one.json) for the One Dark and One Light themes.
 
 ## Local Themes {#local-themes}
 

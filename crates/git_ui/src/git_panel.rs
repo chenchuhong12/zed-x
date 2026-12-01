@@ -5062,7 +5062,9 @@ impl GitPanel {
                         FetchOptions::Remote(remote) => RemoteAction::Fetch(Some(remote)),
                     };
                     match remote_message {
-                        Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
+                        Ok(remote_message) => {
+                            this.show_remote_output(&repo, action, remote_message, cx)
+                        }
                         Err(e) => {
                             log::error!("Error while fetching {:?}", e);
                             this.show_error_toast(action.name(), e, cx)
@@ -5172,11 +5174,17 @@ impl GitPanel {
         .detach();
     }
 
-    pub(crate) fn pull(&mut self, rebase: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn pull(
+        &mut self,
+        repository: Option<Entity<Repository>>,
+        rebase: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_push_and_pull(cx) {
             return;
         }
-        let Some(repo) = self.active_repository.clone() else {
+        let Some(repo) = repository.or_else(|| self.active_repository.clone()) else {
             return;
         };
         let Some(branch) = repo.read(cx).branch.clone() else {
@@ -5187,7 +5195,7 @@ impl GitPanel {
         }
 
         telemetry::event!("Git Pulled");
-        let remote = self.get_remote(false, false, window, cx);
+        let remote = self.get_remote(&repo, Some(branch.name().to_owned()), false, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let _clear_pending_remote_operation = cx.on_drop(&this, |this, cx| {
                 this.clear_remote_operation(cx);
@@ -5223,7 +5231,7 @@ impl GitPanel {
 
             let action = RemoteAction::Pull(remote);
             this.update(cx, |this, cx| match remote_message {
-                Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
+                Ok(remote_message) => this.show_remote_output(&repo, action, remote_message, cx),
                 Err(e) => {
                     log::error!("Error while pulling {:?}", e);
                     this.show_error_toast(action.name(), e, cx)
@@ -5236,8 +5244,40 @@ impl GitPanel {
         .detach_and_log_err(cx);
     }
 
+    pub(crate) fn push_merge(
+        &mut self,
+        repository: Entity<Repository>,
+        target_ref: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = repository.read(cx).branch.as_ref();
+        if !current.is_some_and(|branch| branch.ref_name == target_ref) {
+            self.show_error_toast(
+                "push",
+                anyhow::anyhow!(
+                    "Merge committed, but the target branch is no longer active. Push it separately."
+                ),
+                cx,
+            );
+            return;
+        }
+        if self.pending_remote_operation.is_some() {
+            self.show_error_toast(
+                "push",
+                anyhow::anyhow!(
+                    "Merge committed. Wait for the current remote operation, then push separately."
+                ),
+                cx,
+            );
+            return;
+        }
+        self.push(Some(repository), false, false, window, cx);
+    }
+
     pub(crate) fn push(
         &mut self,
+        repository: Option<Entity<Repository>>,
         force_push: bool,
         select_remote: bool,
         window: &mut Window,
@@ -5246,7 +5286,7 @@ impl GitPanel {
         if !self.can_push_and_pull(cx) {
             return;
         }
-        let Some(repo) = self.active_repository.clone() else {
+        let Some(repo) = repository.or_else(|| self.active_repository.clone()) else {
             return;
         };
         let Some(branch) = repo.read(cx).branch.clone() else {
@@ -5270,7 +5310,13 @@ impl GitPanel {
                 _ => None,
             }
         };
-        let remote = self.get_remote(select_remote, true, window, cx);
+        let remote = self.get_remote(
+            &repo,
+            (!select_remote).then(|| branch.name().to_owned()),
+            true,
+            window,
+            cx,
+        );
 
         cx.spawn_in(window, async move |this, cx| {
             let _clear_pending_remote_operation = cx.on_drop(&this, |this, cx| {
@@ -5279,17 +5325,7 @@ impl GitPanel {
 
             let remote = match remote.await {
                 Ok(Some(remote)) => remote,
-                Ok(None) => {
-                    this.update(cx, |this, cx| {
-                        this.show_error_toast(
-                            "push",
-                            anyhow::anyhow!("No remote available to push to. Add a remote to be able to publish changes."),
-                            cx,
-                        )
-                    })
-                    .ok();
-                    return Ok(());
-                }
+                Ok(None) => return Ok(()),
                 Err(e) => {
                     log::error!("Failed to get current remote: {}", e);
                     this.update(cx, |this, cx| this.show_error_toast("push", e, cx))
@@ -5324,7 +5360,7 @@ impl GitPanel {
 
             let action = RemoteAction::Push(branch.name().to_owned().into(), remote);
             this.update(cx, |this, cx| match remote_output {
-                Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
+                Ok(remote_message) => this.show_remote_output(&repo, action, remote_message, cx),
                 Err(e) => {
                     log::error!("Error while pushing {:?}", e);
                     this.show_error_toast(action.name(), e, cx)
@@ -5366,7 +5402,16 @@ impl GitPanel {
     }
 
     pub fn create_pull_request(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.create_pull_request_url(cx) {
+        self.create_pull_request_for(self.active_repository.as_ref(), window, cx);
+    }
+
+    fn create_pull_request_for(
+        &self,
+        repository: Option<&Entity<Repository>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match Self::create_pull_request_url(repository, cx) {
             Ok(url) => cx.open_url(url.as_str()),
             Err(err) => {
                 log::error!("Error while creating pull request {:?}", err);
@@ -5380,10 +5425,11 @@ impl GitPanel {
     /// Builds the URL for creating a pull request for the current branch using
     /// the repository's git hosting provider. Used both by the
     /// `CreatePullRequest` action and the post-push toast.
-    fn create_pull_request_url(&self, cx: &App) -> anyhow::Result<Url> {
-        let repository = self
-            .active_repository
-            .as_ref()
+    fn create_pull_request_url(
+        repository: Option<&Entity<Repository>>,
+        cx: &App,
+    ) -> anyhow::Result<Url> {
+        let repository = repository
             .ok_or_else(|| anyhow::anyhow!("No active repository"))?
             .read(cx);
         let branch = repository
@@ -5423,7 +5469,7 @@ impl GitPanel {
         Ok(url)
     }
 
-    fn askpass_delegate(
+    pub(crate) fn askpass_delegate(
         &self,
         operation: impl Into<SharedString>,
         window: &mut Window,
@@ -5479,43 +5525,32 @@ impl GitPanel {
     }
 
     fn get_remote(
-        &mut self,
-        always_select: bool,
+        &self,
+        repository: &Entity<Repository>,
+        branch_name: Option<String>,
         is_push: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl Future<Output = anyhow::Result<Option<Remote>>> + use<> {
-        let repo = self.active_repository.clone();
+        let remotes = repository.update(cx, |repo, _| repo.get_remotes(branch_name, is_push));
         let workspace = self.workspace.clone();
         let mut cx = window.to_async(cx);
 
         async move {
-            let repo = repo.context("No active repository")?;
-            let current_remotes: Vec<Remote> = repo
-                .update(&mut cx, |repo, _| {
-                    let current_branch = if always_select {
-                        None
-                    } else {
-                        let current_branch = repo.branch.as_ref().context("No active branch")?;
-                        Some(current_branch.name().to_string())
-                    };
-                    anyhow::Ok(repo.get_remotes(current_branch, is_push))
-                })?
-                .await??;
-
-            let current_remotes: Vec<_> = current_remotes
+            let current_remotes: Vec<_> = remotes
+                .await??
                 .into_iter()
                 .map(|remotes| remotes.name)
                 .collect();
+            anyhow::ensure!(!current_remotes.is_empty(), "No Git remote configured.");
             let selection = cx
                 .update(|window, cx| {
-                    picker_prompt::prompt(
-                        "Pick which remote to push to",
-                        current_remotes.clone(),
-                        workspace,
-                        window,
-                        cx,
-                    )
+                    let prompt = if is_push {
+                        "Pick which remote to push to"
+                    } else {
+                        "Pick which remote to pull from"
+                    };
+                    picker_prompt::prompt(prompt, current_remotes.clone(), workspace, window, cx)
                 })?
                 .await;
 
@@ -6719,6 +6754,7 @@ impl GitPanel {
 
     fn show_remote_output(
         &mut self,
+        repository: &Entity<Repository>,
         action: RemoteAction,
         info: RemoteCommandOutput,
         cx: &mut Context<Self>,
@@ -6729,6 +6765,7 @@ impl GitPanel {
 
         let is_push = matches!(action, RemoteAction::Push(_, _));
         let git_panel = cx.weak_entity();
+        let repository = repository.clone();
 
         workspace.update(cx, |workspace, cx| {
             let SuccessMessage { message, style } = remote_output::format_output(&action, info);
@@ -6753,23 +6790,19 @@ impl GitPanel {
                         // Prefer the URL built from the git hosting provider,
                         // matching the `CreatePullRequest` action, and only
                         // fall back to the link printed by the remote.
-                        let url = git_panel
-                            .read_with(cx, |panel, cx| panel.create_pull_request_url(cx))
-                            .ok()
-                            .and_then(|url| url.log_err());
+                        let url = Self::create_pull_request_url(Some(&repository), cx).log_err();
                         cx.open_url(url.as_ref().map_or(fallback_url.as_str(), Url::as_str));
                     }),
                     (OpenPullRequest { label, url }, _) => {
                         this.action(label, move |_window, cx| cx.open_url(&url))
                     }
                     (Toast | ToastWithLog { .. }, true) => {
-                        // If we were not able to parse a valid URL from the
-                        // output of a push command, we'll simply dispatch the
-                        // generic `CreatePullRequest` action when the toast
-                        // button is pressed.
                         this.action("Create Pull Request", move |window, cx| {
-                            window
-                                .dispatch_action(Box::new(zed_actions::git::CreatePullRequest), cx);
+                            git_panel
+                                .update(cx, |panel, cx| {
+                                    panel.create_pull_request_for(Some(&repository), window, cx);
+                                })
+                                .ok();
                         })
                     }
                     (Toast, false) => this,
@@ -8916,9 +8949,15 @@ impl GitPanel {
                         .color(Color::Muted),
                     )
                     .child(
-                        Label::new(header.title())
-                            .color(Color::Muted)
-                            .size(LabelSize::Small),
+                        Label::new(if section == Section::Conflict {
+                            settings::InterfaceLanguageSettings::get_global(cx)
+                                .0
+                                .text(header.title(), "冲突")
+                        } else {
+                            header.title()
+                        })
+                        .color(Color::Muted)
+                        .size(LabelSize::Small),
                     ),
             )
             .when(file_count > 0, |this| {
@@ -8949,7 +8988,11 @@ impl GitPanel {
                             .ok();
                     });
                 let tooltip_label = if all_conflicts_resolved {
-                    Some("All conflicts marked as resolved")
+                    Some(
+                        settings::InterfaceLanguageSettings::get_global(cx)
+                            .0
+                            .text("All conflicts marked as resolved", "所有冲突均已标记为解决"),
+                    )
                 } else {
                     match stage_intent {
                         StageIntent::Stage => Some("Stage All"),
@@ -9484,7 +9527,15 @@ impl GitPanel {
                                 })
                                 .tooltip(move |_window, cx| {
                                     if resolved_conflict {
-                                        Tooltip::simple("Conflict marked as resolved", cx)
+                                        Tooltip::simple(
+                                            settings::InterfaceLanguageSettings::get_global(cx)
+                                                .0
+                                                .text(
+                                                    "Conflict marked as resolved",
+                                                    "冲突已标记为解决",
+                                                ),
+                                            cx,
+                                        )
                                     } else {
                                         let action = stage_intent.label(|| stage_status);
                                         Tooltip::for_action(action, &ToggleStaged, cx)
@@ -10062,6 +10113,10 @@ impl GitPanel {
 
     pub fn active_repository(&self) -> Option<&Entity<Repository>> {
         self.active_repository.as_ref()
+    }
+
+    pub fn has_pending_remote_operation(&self) -> bool {
+        self.pending_remote_operation.is_some()
     }
 }
 

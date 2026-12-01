@@ -245,6 +245,21 @@ pub struct BranchesScanResult {
     pub remote_default_branch: Option<SharedString>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum MergeOutcome {
+    UpToDate,
+    Review(MergeReview),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeReview {
+    pub target_ref: SharedString,
+    pub base_commit: String,
+    pub source_commit: String,
+    pub index_tree: Option<String>,
+    pub files: Arc<[(RepoPath, FileStatus)]>,
+}
+
 impl Branch {
     pub fn name(&self) -> &str {
         self.ref_name
@@ -842,6 +857,23 @@ pub trait GitRepository: Send + Sync {
     fn branches(&self) -> BoxFuture<'_, Result<BranchesScanResult>>;
 
     fn change_branch(&self, name: String) -> BoxFuture<'_, Result<()>>;
+    fn merge_branch(
+        &self,
+        source_ref: SharedString,
+        expected_head: SharedString,
+    ) -> BoxFuture<'_, Result<MergeOutcome>>;
+    fn merge_review(&self) -> BoxFuture<'_, Result<Option<MergeReview>>> {
+        async { Ok(None) }.boxed()
+    }
+    fn commit_merge(
+        &self,
+        _review: MergeReview,
+        _message: SharedString,
+        _askpass: AskPassDelegate,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>> {
+        async { anyhow::bail!("Merge commits require a local Git repository") }.boxed()
+    }
     fn create_branch(&self, name: String, base_branch: Option<String>)
     -> BoxFuture<'_, Result<()>>;
     fn rename_branch(&self, branch: String, new_name: String) -> BoxFuture<'_, Result<()>>;
@@ -2399,6 +2431,115 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
+    fn merge_branch(
+        &self,
+        source_ref: SharedString,
+        expected_head: SharedString,
+    ) -> BoxFuture<'_, Result<MergeOutcome>> {
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                let git = git?;
+                anyhow::ensure!(
+                    git.is_trusted,
+                    "Trust this worktree before merging branches"
+                );
+                anyhow::ensure!(
+                    source_ref.starts_with("refs/heads/")
+                        || source_ref.starts_with("refs/remotes/"),
+                    "Select a local or remote-tracking branch to merge"
+                );
+                let head = git.run(&["symbolic-ref", "HEAD"]).await?;
+                anyhow::ensure!(
+                    head == expected_head.as_ref(),
+                    "The current branch changed. Select the merge target again."
+                );
+                anyhow::ensure!(
+                    source_ref != expected_head,
+                    "Select a different branch to merge"
+                );
+                for marker in [
+                    "MERGE_HEAD",
+                    "CHERRY_PICK_HEAD",
+                    "REVERT_HEAD",
+                    "rebase-apply",
+                    "rebase-merge",
+                    "sequencer",
+                ] {
+                    anyhow::ensure!(
+                        !git.git_directory.join(marker).try_exists()?,
+                        "Finish the current Git operation before merging another branch"
+                    );
+                }
+
+                anyhow::ensure!(
+                    tracked_status_for_merge(&git).await?.is_empty(),
+                    "Commit or stash tracked changes before merging branches"
+                );
+
+                let merge = git
+                    .run(&[
+                        "merge",
+                        "--no-ff",
+                        "--no-edit",
+                        "--no-squash",
+                        "--no-commit",
+                        "--no-autostash",
+                        "--",
+                        source_ref.as_ref(),
+                    ])
+                    .await;
+                if let Some(review) = read_merge_review(&git).await? {
+                    if merge.is_ok() || review.index_tree.is_none() {
+                        return Ok(MergeOutcome::Review(review));
+                    }
+                }
+                merge?;
+                Ok(MergeOutcome::UpToDate)
+            })
+            .boxed()
+    }
+
+    fn merge_review(&self) -> BoxFuture<'_, Result<Option<MergeReview>>> {
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move { read_merge_review(&git?).await })
+            .boxed()
+    }
+
+    fn commit_merge(
+        &self,
+        review: MergeReview,
+        message: SharedString,
+        askpass: AskPassDelegate,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>> {
+        let git = self.git_binary_in_worktree();
+        async move {
+            let git = git?;
+            anyhow::ensure!(git.is_trusted, "Trust this worktree before committing");
+            anyhow::ensure!(
+                review.index_tree.is_some()
+                    && review
+                        .files
+                        .iter()
+                        .all(|(_, status)| !status.staging().has_unstaged()),
+                "Resolve conflicts and stage all tracked changes before committing"
+            );
+            anyhow::ensure!(
+                self.executor
+                    .spawn(async move { read_merge_review(&git).await })
+                    .await?
+                    .as_ref()
+                    == Some(&review),
+                "The merge changed. Reopen Merge Results and review it before committing"
+            );
+            self.commit(message, None, CommitOptions::default(), askpass, env)
+                .await
+        }
+        .boxed()
+    }
+
     fn change_branch(&self, name: String) -> BoxFuture<'_, Result<()>> {
         let git_binary = self.git_binary_in_worktree();
         self.executor
@@ -3661,6 +3802,43 @@ fn parse_initial_graph_output<'a>(
         .collect()
 }
 
+async fn tracked_status_for_merge(git: &GitBinary) -> Result<String> {
+    git.run_raw(&[
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=no",
+        "--no-renames",
+        "-z",
+        "--",
+    ])
+    .await
+}
+
+async fn read_merge_review(git: &GitBinary) -> Result<Option<MergeReview>> {
+    if !git.git_directory.join("MERGE_HEAD").try_exists()? {
+        return Ok(None);
+    }
+    let target_ref = git.run(&["symbolic-ref", "HEAD"]).await?.into();
+    let base_commit = git.run(&["rev-parse", "HEAD"]).await?;
+    let source_commit = git.run(&["rev-parse", "MERGE_HEAD"]).await?;
+    let files = tracked_status_for_merge(git)
+        .await?
+        .parse::<GitStatus>()?
+        .entries;
+    let index_tree = if files.iter().any(|(_, status)| status.is_conflicted()) {
+        None
+    } else {
+        Some(git.run(&["write-tree"]).await?)
+    };
+    Ok(Some(MergeReview {
+        target_ref,
+        base_commit,
+        source_commit,
+        index_tree,
+        files,
+    }))
+}
+
 fn git_status_args(path_prefixes: &[RepoPath]) -> Vec<OsString> {
     let mut args = vec![
         OsString::from("status"),
@@ -4352,6 +4530,140 @@ mod tests {
     fn git_init_repo(path: &Path) {
         fs::create_dir_all(path).expect("failed to create repo directory");
         git_command(path, ["init", "-b", "main"]);
+    }
+
+    #[gpui::test]
+    async fn test_merge_branch_checks_target_and_reports_conflict_paths(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        git_init_repo(path);
+        git_command(path, ["config", "user.name", "Merge Test"]);
+        git_command(path, ["config", "user.email", "test@zed.dev"]);
+        git_command(path, ["config", "commit.gpgSign", "false"]);
+        let file = path.join("file with spaces.txt");
+        fs::write(&file, "base\n").unwrap();
+        git_command(path, ["add", "."]);
+        git_command(path, ["commit", "-m", "base"]);
+        git_command(path, ["switch", "-c", "feature"]);
+        fs::write(&file, "feature\n").unwrap();
+        git_command(path, ["commit", "-am", "feature"]);
+        git_command(path, ["switch", "main"]);
+
+        let repository =
+            RealGitRepository::new(&path.join(".git"), None, Some("git".into()), cx.executor())
+                .unwrap();
+        let merge = |target: &str| {
+            repository.merge_branch("refs/heads/feature".into(), target.to_owned().into())
+        };
+        assert!(merge("refs/heads/main").await.is_err());
+        repository.set_trusted(true);
+        assert!(merge("refs/heads/other").await.is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap().trim(), "base");
+        fs::write(&file, "unsaved on disk\n").unwrap();
+        assert!(merge("refs/heads/main").await.is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap().trim(), "unsaved on disk");
+        git_command(path, ["commit", "-am", "main"]);
+
+        let MergeOutcome::Review(conflicted) = merge("refs/heads/main").await.unwrap() else {
+            panic!("expected a merge review");
+        };
+        assert!(conflicted.index_tree.is_none());
+        assert!(conflicted.files.iter().any(|(path, status)| {
+            path == &RepoPath::new("file with spaces.txt").expect("valid path")
+                && status.is_conflicted()
+        }));
+        assert!(merge("refs/heads/main").await.is_err());
+        fs::write(&file, "resolved\n").unwrap();
+        git_command(path, ["add", "."]);
+        let review = repository
+            .merge_review()
+            .await
+            .unwrap()
+            .expect("pending merge");
+        assert!(review.index_tree.is_some());
+        assert_eq!(review.base_commit, conflicted.base_commit);
+        fs::write(&file, "updated resolution\n").unwrap();
+        git_command(path, ["add", "."]);
+        let commit = |review| {
+            repository.commit_merge(
+                review,
+                "Merge feature".into(),
+                AskPassDelegate::new(&mut cx.to_async(), |_, _, _| {}),
+                Arc::new(test_commit_envs()),
+            )
+        };
+        assert!(commit(review).await.is_err());
+        let review = repository
+            .merge_review()
+            .await
+            .unwrap()
+            .expect("pending merge");
+        commit(review).await.unwrap();
+        assert_eq!(
+            git_command_output(path, ["rev-parse", "HEAD^2"]),
+            git_command_output(path, ["rev-parse", "feature"])
+        );
+        git_command(path, ["switch", "feature"]);
+        git_command(path, ["commit", "--allow-empty", "-m", "next"]);
+        git_command(path, ["switch", "main"]);
+        let MergeOutcome::Review(review) = merge("refs/heads/main").await.unwrap() else {
+            panic!("expected a merge review");
+        };
+        assert_eq!(
+            review.base_commit,
+            git_command_output(path, ["rev-parse", "HEAD"])
+        );
+        assert!(review.index_tree.is_some());
+        assert!(review.files.is_empty());
+        commit(review).await.unwrap();
+        assert_eq!(
+            git_command_output(path, ["rev-parse", "HEAD^2"]),
+            git_command_output(path, ["rev-parse", "feature"])
+        );
+        assert_eq!(
+            merge("refs/heads/main").await.unwrap(),
+            MergeOutcome::UpToDate
+        );
+    }
+
+    #[gpui::test]
+    async fn test_merge_branch_reviews_fast_forward_changes_before_commit(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("temporary Git repository");
+        let path = directory.path();
+        git_init_repo(path);
+        git_command(path, ["config", "user.name", "Merge Test"]);
+        git_command(path, ["config", "user.email", "test@zed.dev"]);
+        git_command(path, ["config", "commit.gpgSign", "false"]);
+        git_command(path, ["commit", "--allow-empty", "-m", "base"]);
+        let base = git_command_output(path, ["rev-parse", "HEAD"]);
+        git_command(path, ["switch", "-c", "feature"]);
+        fs::write(path.join("feature.txt"), "feature\n").expect("test file");
+        git_command(path, ["add", "."]);
+        git_command(path, ["commit", "-m", "feature"]);
+        git_command(path, ["switch", "main"]);
+
+        let repository =
+            RealGitRepository::new(&path.join(".git"), None, Some("git".into()), cx.executor())
+                .expect("real repository");
+        repository.set_trusted(true);
+        let MergeOutcome::Review(review) = repository
+            .merge_branch("refs/heads/feature".into(), "refs/heads/main".into())
+            .await
+            .expect("pending merge")
+        else {
+            panic!("expected a merge review");
+        };
+        assert_eq!(git_command_output(path, ["rev-parse", "HEAD"]), base);
+        assert_eq!(
+            review.files.as_ref(),
+            &[(
+                RepoPath::new("feature.txt").expect("valid path"),
+                FileStatus::index(StatusCode::Added)
+            )]
+        );
+        assert!(review.index_tree.is_some());
     }
 
     fn clone_remote_repository_with_main_and_feature(temp_dir: &Path) -> (PathBuf, PathBuf) {
